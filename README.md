@@ -118,6 +118,11 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. [`tests/g
 | [angelscript-mcp](https://github.com/angelscript-tools/angelscript-mcp) | MCP server for AI agents working with AngelScript |
 | [angelscript-cli](https://github.com/angelscript-tools/angelscript-cli) | Standalone AngelScript CLI (`asc --dump-predefined`) |
 | [angelscript-engine](https://github.com/angelscript-tools/angelscript-engine) | Pinned and patched SDK builds for AngelScript 2.20 to 2.39 |
+| [angelscript-agent-kit](https://github.com/angelscript-tools/angelscript-agent-kit) | Skill and one-step installs for Claude Code, Codex, Gemini CLI and Antigravity |
+| [angelscript-dap](https://github.com/angelscript-tools/angelscript-dap) | Debugger core (Debug Adapter Protocol) |
+| [angelscript-debugger-example](https://github.com/angelscript-tools/angelscript-debugger-example) | A host that shows how to use the debugger |
+| [angelscript-jit](https://github.com/angelscript-tools/angelscript-jit) | Optional JIT compiler |
+| [tree-sitter-angelscript](https://github.com/angelscript-tools/tree-sitter-angelscript) | Tree-sitter grammar the language server uses |
 
 ## License
 

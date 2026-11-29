@@ -118,6 +118,11 @@ Lee [CONTRIBUTING.md](../CONTRIBUTING.md) antes de abrir un pull request. [`test
 | [angelscript-mcp](https://github.com/angelscript-tools/angelscript-mcp) | Servidor MCP para agentes de IA que trabajan con AngelScript |
 | [angelscript-cli](https://github.com/angelscript-tools/angelscript-cli) | CLI independiente de AngelScript (`asc --dump-predefined`) |
 | [angelscript-engine](https://github.com/angelscript-tools/angelscript-engine) | Compilaciones con parches y hashes fijados para AngelScript 2.20 a 2.39 |
+| [angelscript-agent-kit](https://github.com/angelscript-tools/angelscript-agent-kit) | Skill e instalación en un paso para Claude Code, Codex, Gemini CLI y Antigravity |
+| [angelscript-dap](https://github.com/angelscript-tools/angelscript-dap) | Núcleo del depurador (Debug Adapter Protocol) |
+| [angelscript-debugger-example](https://github.com/angelscript-tools/angelscript-debugger-example) | Un host que muestra cómo usar el depurador |
+| [angelscript-jit](https://github.com/angelscript-tools/angelscript-jit) | Compilador JIT opcional |
+| [tree-sitter-angelscript](https://github.com/angelscript-tools/tree-sitter-angelscript) | Gramática de Tree-sitter que usa el servidor de lenguaje |
 
 ## Licencia
 
