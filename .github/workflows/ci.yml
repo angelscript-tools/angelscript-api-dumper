@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  pins:
+    name: Submodules are pinned to stable releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - run: python scripts/check-submodule-pins.py --report
+
+  build:
+    name: AngelScript ${{ matrix.engine }} (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: ['2.31.0', '2.33.0', '2.35.1', '2.36.1', '2.37.0', '2.38.0', '2.39.0']
+        runner: [ubuntu-24.04, windows-latest, macos-15]
+        exclude:
+          - engine: '2.31.0'
+            runner: macos-15
+          - engine: '2.33.0'
+            runner: macos-15
+          - engine: '2.35.1'
+            runner: macos-15
+          - engine: '2.36.1'
+            runner: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Reuse the downloaded release
+        uses: actions/cache@v4
+        with:
+          path: build/sdk/cache
+          key: angelcode-${{ matrix.engine }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - name: Prepare SDK, configure, build, and test
+        shell: pwsh
+        run: |
+          python -m pip install ninja
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sdk = python external/angelscript-engine/scripts/prepare-sdk.py ${{ matrix.engine }} --out build/sdk | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "-DANGELSCRIPT_SDK=$sdk"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  lsp-check:
+    name: AngelLSP reads the dumped stub
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Download latest angel_lsp for Linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p lsp-bin
+          gh release download --repo angelscript-tools/angelscript-lsp \
+            --pattern 'angel_lsp-*-linux-x64.tar.gz' \
+            --pattern 'SHA256SUMS' \
+            --dir lsp-bin
+          (cd lsp-bin && sha256sum -c --ignore-missing SHA256SUMS)
+          tar -xzf lsp-bin/angel_lsp-*-linux-x64.tar.gz -C lsp-bin
+          chmod +x lsp-bin/angel_lsp
+          ./lsp-bin/angel_lsp --version
+      - name: Verify --convert-config round trip
+        run: |
+          cat <<'EOF' > as_config.txt
+          // AngelScript 2.30.2
+          namespace ""
+          enum Color int
+          enumval Color Red 0
+          objtype "Vec2" 261
+          objprop "Vec2" "float x" 0 0
+          objmthd "Vec2" "float length() const"
+          typedef EntityId "uint64"
+          funcdef "void Callback(int)"
+          namespace "Host"
+          func "void log(const string &in)"
+          prop "const int MaxEntities"
+          EOF
+          ./lsp-bin/angel_lsp --convert-config as_config.txt out.as.predefined
+          test -s out.as.predefined
+          grep -q "enum Color" out.as.predefined
+          grep -q "class Vec2" out.as.predefined
+          grep -q "namespace Host" out.as.predefined
+      - name: Dump the host API with the AngelScript 2.39.0 test host
+        run: |
+          python -m pip install ninja
+          sdk=$(python external/angelscript-engine/scripts/prepare-sdk.py 2.39.0 --out build/sdk | tail -n 1)
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "-DANGELSCRIPT_SDK=$sdk"
+          cmake --build build --target angelscript_api_dumper_tests
+          mkdir -p dump
+          ./build/bin/angelscript_api_dumper_tests --dump dump/host.as.predefined
+          test -s dump/host.as.predefined
+      - name: Check a script against the dumped stub (angelscript-mcp)
+        working-directory: tests/lsp-check
+        run: |
+          npm install --no-audit --no-fund
+          node check.mjs "$GITHUB_WORKSPACE/lsp-bin/angel_lsp" "$GITHUB_WORKSPACE/dump/host.as.predefined"

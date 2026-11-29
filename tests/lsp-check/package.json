@@ -1,0 +1,10 @@
+{
+  "name": "angelscript-api-dumper-lsp-check",
+  "private": true,
+  "type": "module",
+  "description": "Loads a dumped stub into AngelLSP through angelscript-mcp and checks two scripts.",
+  "dependencies": {
+    "@angelscript-tools/mcp": "0.1.2",
+    "@modelcontextprotocol/sdk": "1.32.2"
+  }
+}

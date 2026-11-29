@@ -1,0 +1,2 @@
+# The test compares the dump with this file byte for byte.
+tests/golden/*.as.predefined text eol=lf

@@ -1,0 +1,9 @@
+# The gitlink is the pin; `tag` names it and CI checks they match. Never run `git submodule update --remote`.
+[submodule "external/angelscript-engine"]
+	path = external/angelscript-engine
+	url = https://github.com/angelscript-tools/angelscript-engine
+	tag = v0.1.2
+[submodule "tests/vendor/doctest"]
+	path = tests/vendor/doctest
+	url = https://github.com/doctest/doctest.git
+	tag = v2.4.11
