@@ -74,7 +74,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sdk = python external/angelscript-engine/scripts/prepare-sdk.py ${{ matrix.engine }} --out build/sdk | Select-Object -Last 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "-DANGELSCRIPT_SDK=$sdk"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DANGELSCRIPT_SDK=$sdk"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -133,7 +133,7 @@ jobs:
         run: |
           python -m pip install ninja
           sdk=$(python external/angelscript-engine/scripts/prepare-sdk.py 2.39.0 --out build/sdk | tail -n 1)
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "-DANGELSCRIPT_SDK=$sdk"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" "-DANGELSCRIPT_SDK=$sdk"
           cmake --build build --target angelscript_api_dumper_tests
           mkdir -p dump
           ./build/bin/angelscript_api_dumper_tests --dump dump/host.as.predefined
