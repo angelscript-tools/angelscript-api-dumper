@@ -40,6 +40,285 @@ struct Baseline
 };
 
 /**
+ * @brief Spacing around `&` (references) or `@` (object handles) in emitted declarations.
+ */
+enum class Alignment
+{
+    AsRegistered, ///< Keep declaration spacing exactly as returned by the AngelScript SDK.
+    Left,         ///< Attach to the preceding type: `T& in x`, `T@ x`.
+    Right,        ///< Attach to the following token or identifier: `T &in x`, `T @x`.
+    Middle        ///< Space on both sides: `T & in x`, `T @ x`.
+};
+
+/**
+ * @brief Formatting options controlling indentation, brace placement, trailing newlines, and `&`/`@` alignment.
+ */
+struct DumpOptions
+{
+    bool useTab = false;                                    ///< Indent with one tab per level instead of spaces.
+    unsigned indentWidth = 4;                               ///< Spaces per level when useTab is false (`0` -> `4`).
+    bool braceOnNewLine = true;                             ///< Place `{` on its own line (`Allman`) vs attached.
+    bool trailingBlankLine = true;                          ///< Keep the trailing blank line; false ends with `\n`.
+    Alignment referenceAlignment = Alignment::AsRegistered; ///< Spacing around `&`.
+    Alignment pointerAlignment = Alignment::AsRegistered;   ///< Spacing around `@`.
+};
+
+namespace detail
+{
+
+inline bool IsIdentifierStart(char ch) noexcept
+{
+    const auto uc = static_cast<unsigned char>(ch);
+    return (uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z') || uc == '_' || uc >= 0x80;
+}
+
+inline bool IsIdentifierContinue(char ch) noexcept
+{
+    const auto uc = static_cast<unsigned char>(ch);
+    return IsIdentifierStart(ch) || (uc >= '0' && uc <= '9');
+}
+
+inline bool IsHorizontalSpace(char ch) noexcept
+{
+    return ch == ' ' || ch == '\t';
+}
+
+inline bool IsClosingOrSeparatorAfterDeclarator(char ch) noexcept
+{
+    return ch == ')' || ch == ',' || ch == ';' || ch == '>' || ch == ']' || ch == '.' || ch == '(' ||
+           ch == '\n' || ch == '\r';
+}
+
+inline bool NeedsSpaceBeforeDeclarator(const std::string& out, char symbol, Alignment align) noexcept
+{
+    if (align != Alignment::Right && align != Alignment::Middle)
+    {
+        return false;
+    }
+    if (out.empty())
+    {
+        return false;
+    }
+    const char prev = out.back();
+    if (prev == '\n' || prev == '\r' || prev == '(' || prev == '[' || prev == '<' || prev == ',')
+    {
+        return false;
+    }
+    if (symbol == '@' && prev == '@')
+    {
+        return false;
+    }
+    return true;
+}
+
+inline bool NeedsSpaceAfterDeclarator(char symbol, char nextChar, Alignment align) noexcept
+{
+    if (nextChar == '\0' || IsClosingOrSeparatorAfterDeclarator(nextChar))
+    {
+        return false;
+    }
+    if (nextChar == '@')
+    {
+        return false;
+    }
+    if (symbol == '@' && nextChar == '&')
+    {
+        return false;
+    }
+    if (nextChar == '=')
+    {
+        return true;
+    }
+    return align == Alignment::Left || align == Alignment::Middle;
+}
+
+inline std::size_t CopyQuotedLiteral(std::string_view text, std::size_t pos, std::string& out)
+{
+    const char quote = text[pos];
+    out.push_back(quote);
+    ++pos;
+    while (pos < text.size())
+    {
+        const char ch = text[pos];
+        out.push_back(ch);
+        ++pos;
+        if (ch == '\\' && pos < text.size())
+        {
+            out.push_back(text[pos]);
+            ++pos;
+            continue;
+        }
+        if (ch == quote)
+        {
+            break;
+        }
+    }
+    return pos;
+}
+
+inline std::size_t CopyIdentifier(std::string_view text, std::size_t pos, std::string& out)
+{
+    const std::size_t start = pos;
+    ++pos;
+    while (pos < text.size() && IsIdentifierContinue(text[pos]))
+    {
+        ++pos;
+    }
+    out.append(text.substr(start, pos - start));
+    return pos;
+}
+
+inline std::size_t AppendAlignedDeclarator(std::string_view text,
+                                           std::size_t pos,
+                                           const DumpOptions& options,
+                                           std::string& out)
+{
+    const char ch = text[pos];
+    const Alignment align = (ch == '&') ? options.referenceAlignment : options.pointerAlignment;
+    if (align == Alignment::AsRegistered)
+    {
+        out.push_back(ch);
+        return pos + 1;
+    }
+
+    while (!out.empty() && IsHorizontalSpace(out.back()))
+    {
+        out.pop_back();
+    }
+    if (NeedsSpaceBeforeDeclarator(out, ch, align))
+    {
+        out.push_back(' ');
+    }
+    out.push_back(ch);
+    ++pos;
+
+    std::size_t nextNonSpace = pos;
+    while (nextNonSpace < text.size() && IsHorizontalSpace(text[nextNonSpace]))
+    {
+        ++nextNonSpace;
+    }
+    const char nextChar = (nextNonSpace < text.size()) ? text[nextNonSpace] : '\0';
+    if (ch == '@' && nextChar == '&' && options.referenceAlignment == Alignment::AsRegistered)
+    {
+        return pos;
+    }
+    if (NeedsSpaceAfterDeclarator(ch, nextChar, align))
+    {
+        out.push_back(' ');
+    }
+    return nextNonSpace;
+}
+
+/**
+ * @brief Copies a default argument expression verbatim, up to the `,` or `)` that ends the parameter.
+ * @param[in] text Declaration text.
+ * @param[in] pos Index just after the `=` that starts the expression.
+ * @param[in,out] out Receives the copied expression.
+ * @return Index of the terminating `,` or `)`, or the end of @p text.
+ */
+inline std::size_t CopyDefaultExpression(std::string_view text, std::size_t pos, std::string& out)
+{
+    int depth = 0;
+    while (pos < text.size())
+    {
+        const char ch = text[pos];
+        if (text.compare(pos, 3, "\"\"\"") == 0)
+        {
+            const std::size_t close = text.find("\"\"\"", pos + 3);
+            const std::size_t end = (close == std::string_view::npos) ? text.size() : close + 3;
+            out.append(text.substr(pos, end - pos));
+            pos = end;
+            continue;
+        }
+        if (ch == '"' || ch == '\'')
+        {
+            pos = CopyQuotedLiteral(text, pos, out);
+            continue;
+        }
+        if (ch == '(' || ch == '[' || ch == '{')
+        {
+            ++depth;
+        }
+        else if (ch == ')' || ch == ']' || ch == '}')
+        {
+            if (depth == 0)
+            {
+                break;
+            }
+            --depth;
+        }
+        else if (ch == ',' && depth == 0)
+        {
+            break;
+        }
+        out.push_back(ch);
+        ++pos;
+    }
+    return pos;
+}
+
+/**
+ * @brief Rewrites spacing around `&` and `@` outside identifiers in a declaration according to @p options.
+ * @param[in] declaration Declaration text returned by the AngelScript SDK.
+ * @param[in] options Layout options specifying `referenceAlignment` and `pointerAlignment`.
+ * @return Aligned declaration text, or @p declaration unchanged when both alignments are `Alignment::AsRegistered`.
+ * @note Default argument expressions are copied verbatim, so a bitwise `&` or a string literal keeps its spelling.
+ */
+inline std::string ApplyAlignment(std::string_view declaration, const DumpOptions& options)
+{
+    if (options.referenceAlignment == Alignment::AsRegistered && options.pointerAlignment == Alignment::AsRegistered)
+    {
+        return std::string(declaration);
+    }
+
+    std::string out;
+    out.reserve(declaration.size() + 8);
+
+    std::size_t i = 0;
+    const std::size_t len = declaration.size();
+    while (i < len)
+    {
+        const char ch = declaration[i];
+        if (ch == '"' || ch == '\'')
+        {
+            i = CopyQuotedLiteral(declaration, i, out);
+        }
+        else if (IsIdentifierStart(ch))
+        {
+            i = CopyIdentifier(declaration, i, out);
+        }
+        else if (ch == '=')
+        {
+            out.push_back(ch);
+            i = CopyDefaultExpression(declaration, i + 1, out);
+        }
+        else if (ch == '&' && i + 1 < len && declaration[i + 1] == '&')
+        {
+            out.append("&&");
+            i += 2;
+        }
+        else if (ch == '@' && i + 1 < len && declaration[i + 1] == '+')
+        {
+            out.append("@+");
+            i += 2;
+        }
+        else if (ch == '&' || ch == '@')
+        {
+            i = AppendAlignedDeclarator(declaration, i, options, out);
+        }
+        else
+        {
+            out.push_back(ch);
+            ++i;
+        }
+    }
+
+    return out;
+}
+
+} // namespace detail
+
+/**
  * @brief Records the current registration counts on an AngelScript engine.
  * @param[in] engine Initialized AngelScript engine to inspect, or nullptr.
  * @return Baseline holding the current counts, or all zeroes when @p engine is nullptr.
@@ -243,7 +522,10 @@ inline void CollectEnums(asIScriptEngine* engine, asUINT start, NamespaceMap& na
     }
 }
 
-inline void CollectTypedefs(asIScriptEngine* engine, asUINT start, NamespaceMap& namespaces)
+inline void CollectTypedefs(asIScriptEngine* engine,
+                            asUINT start,
+                            NamespaceMap& namespaces,
+                            const DumpOptions& options)
 {
     const asUINT typedefCount = engine->GetTypedefCount();
     for (asUINT i = start; i < typedefCount; ++i)
@@ -271,11 +553,14 @@ inline void CollectTypedefs(asIScriptEngine* engine, asUINT start, NamespaceMap&
         }
 
         std::string decl = "typedef " + std::string(underlying) + " " + std::string(name) + ";";
-        namespaces[SafeNamespace(type->GetNamespace())].typedefs.push_back(std::move(decl));
+        namespaces[SafeNamespace(type->GetNamespace())].typedefs.push_back(ApplyAlignment(decl, options));
     }
 }
 
-inline void CollectFuncdefs(asIScriptEngine* engine, asUINT start, NamespaceMap& namespaces)
+inline void CollectFuncdefs(asIScriptEngine* engine,
+                            asUINT start,
+                            NamespaceMap& namespaces,
+                            const DumpOptions& options)
 {
     const asUINT funcdefCount = engine->GetFuncdefCount();
     for (asUINT i = start; i < funcdefCount; ++i)
@@ -313,7 +598,7 @@ inline void CollectFuncdefs(asIScriptEngine* engine, asUINT start, NamespaceMap&
         {
             declStr = "funcdef " + declStr;
         }
-        namespaces[ns].funcdefs.push_back(EnsureTrailingSemicolon(std::move(declStr)));
+        namespaces[ns].funcdefs.push_back(EnsureTrailingSemicolon(ApplyAlignment(declStr, options)));
     }
 }
 
@@ -363,7 +648,9 @@ inline std::string BuildClassHeader(asITypeInfo* type, std::string_view name)
     return header;
 }
 
-inline void CollectClassProperties(asITypeInfo* type, std::vector<std::string>& properties)
+inline void CollectClassProperties(asITypeInfo* type,
+                                   std::vector<std::string>& properties,
+                                   const DumpOptions& options)
 {
     const asUINT propCount = type->GetPropertyCount();
     for (asUINT p = 0; p < propCount; ++p)
@@ -373,11 +660,13 @@ inline void CollectClassProperties(asITypeInfo* type, std::vector<std::string>& 
         {
             continue;
         }
-        properties.push_back(EnsureTrailingSemicolon(std::string(propDecl)));
+        properties.push_back(EnsureTrailingSemicolon(ApplyAlignment(propDecl, options)));
     }
 }
 
-inline void CollectClassBehaviours(asITypeInfo* type, std::vector<std::string>& methods)
+inline void CollectClassBehaviours(asITypeInfo* type,
+                                   std::vector<std::string>& methods,
+                                   const DumpOptions& options)
 {
     const asUINT behaviourCount = type->GetBehaviourCount();
     for (asUINT b = 0; b < behaviourCount; ++b)
@@ -398,11 +687,13 @@ inline void CollectClassBehaviours(asITypeInfo* type, std::vector<std::string>& 
         {
             continue;
         }
-        methods.push_back(EnsureTrailingSemicolon(std::string(behaviourDecl)));
+        methods.push_back(EnsureTrailingSemicolon(ApplyAlignment(behaviourDecl, options)));
     }
 }
 
-inline void CollectClassMethods(asITypeInfo* type, std::vector<std::string>& methods)
+inline void CollectClassMethods(asITypeInfo* type,
+                                std::vector<std::string>& methods,
+                                const DumpOptions& options)
 {
     const asUINT methodCount = type->GetMethodCount();
     for (asUINT m = 0; m < methodCount; ++m)
@@ -417,11 +708,14 @@ inline void CollectClassMethods(asITypeInfo* type, std::vector<std::string>& met
         {
             continue;
         }
-        methods.push_back(EnsureTrailingSemicolon(std::string(methodDecl)));
+        methods.push_back(EnsureTrailingSemicolon(ApplyAlignment(methodDecl, options)));
     }
 }
 
-inline void CollectObjectTypes(asIScriptEngine* engine, asUINT start, NamespaceMap& namespaces)
+inline void CollectObjectTypes(asIScriptEngine* engine,
+                               asUINT start,
+                               NamespaceMap& namespaces,
+                               const DumpOptions& options)
 {
     const asUINT objCount = engine->GetObjectTypeCount();
     for (asUINT i = start; i < objCount; ++i)
@@ -439,15 +733,18 @@ inline void CollectObjectTypes(asIScriptEngine* engine, asUINT start, NamespaceM
 
         ClassDef classDef;
         classDef.header = BuildClassHeader(type, name);
-        CollectClassProperties(type, classDef.properties);
-        CollectClassBehaviours(type, classDef.methods);
-        CollectClassMethods(type, classDef.methods);
+        CollectClassProperties(type, classDef.properties, options);
+        CollectClassBehaviours(type, classDef.methods, options);
+        CollectClassMethods(type, classDef.methods, options);
 
         namespaces[SafeNamespace(type->GetNamespace())].classes.push_back(std::move(classDef));
     }
 }
 
-inline void CollectGlobalProperties(asIScriptEngine* engine, asUINT start, NamespaceMap& namespaces)
+inline void CollectGlobalProperties(asIScriptEngine* engine,
+                                    asUINT start,
+                                    NamespaceMap& namespaces,
+                                    const DumpOptions& options)
 {
     const asUINT globalPropCount = engine->GetGlobalPropertyCount();
     for (asUINT i = start; i < globalPropCount; ++i)
@@ -470,11 +767,14 @@ inline void CollectGlobalProperties(asIScriptEngine* engine, asUINT start, Names
         }
 
         std::string decl = (isConst ? "const " : "") + std::string(typeDecl) + " " + std::string(propName) + ";";
-        namespaces[SafeNamespace(propNs)].properties.push_back(std::move(decl));
+        namespaces[SafeNamespace(propNs)].properties.push_back(ApplyAlignment(decl, options));
     }
 }
 
-inline void CollectGlobalFunctions(asIScriptEngine* engine, asUINT start, NamespaceMap& namespaces)
+inline void CollectGlobalFunctions(asIScriptEngine* engine,
+                                   asUINT start,
+                                   NamespaceMap& namespaces,
+                                   const DumpOptions& options)
 {
     const asUINT globalFuncCount = engine->GetGlobalFunctionCount();
     for (asUINT i = start; i < globalFuncCount; ++i)
@@ -491,7 +791,7 @@ inline void CollectGlobalFunctions(asIScriptEngine* engine, asUINT start, Namesp
         }
 
         auto [declStr, ns] = SplitNamespaceFromDecl(std::string(decl));
-        namespaces[ns].functions.push_back(EnsureTrailingSemicolon(std::move(declStr)));
+        namespaces[ns].functions.push_back(EnsureTrailingSemicolon(ApplyAlignment(declStr, options)));
     }
 }
 
@@ -505,7 +805,35 @@ inline void AppendSignedValue(std::string& out, long long value)
     }
 }
 
-inline void AppendIndentedLines(std::string& out, std::string_view indent, const std::vector<std::string>& lines)
+inline std::string MakeIndentUnit(const DumpOptions& options)
+{
+    if (options.useTab)
+    {
+        return "\t";
+    }
+    const unsigned width = (options.indentWidth == 0) ? 4u : options.indentWidth;
+    return std::string(width, ' ');
+}
+
+inline void AppendOpenBrace(std::string& out, std::string_view indent, const DumpOptions& options)
+{
+    if (options.braceOnNewLine)
+    {
+        out.push_back('\n');
+        out.append(indent);
+        out.append("{\n");
+    }
+    else
+    {
+        out.append(" {\n");
+    }
+}
+
+inline void AppendIndentedLines(std::string& out,
+                                std::string_view indent,
+                                const std::vector<std::string>& lines,
+                                const DumpOptions& options,
+                                bool isLastInStub = false)
 {
     if (lines.empty())
     {
@@ -517,22 +845,26 @@ inline void AppendIndentedLines(std::string& out, std::string_view indent, const
         out.append(line);
         out.push_back('\n');
     }
-    out.push_back('\n');
+    if (options.trailingBlankLine || !isLastInStub)
+    {
+        out.push_back('\n');
+    }
 }
 
 inline void EmitEnums(std::string& out,
                       std::string_view indent,
                       std::string_view innerIndent,
-                      const std::vector<EnumDef>& enums)
+                      const std::vector<EnumDef>& enums,
+                      const DumpOptions& options,
+                      bool isLastInStub = false)
 {
-    for (const EnumDef& enm : enums)
+    for (std::size_t idx = 0; idx < enums.size(); ++idx)
     {
+        const EnumDef& enm = enums[idx];
         out.append(indent);
         out.append("enum ");
         out.append(enm.name);
-        out.push_back('\n');
-        out.append(indent);
-        out.append("{\n");
+        AppendOpenBrace(out, indent, options);
         for (const EnumValue& val : enm.values)
         {
             out.append(innerIndent);
@@ -542,22 +874,27 @@ inline void EmitEnums(std::string& out,
             out.append(",\n");
         }
         out.append(indent);
-        out.append("}\n\n");
+        out.append("}\n");
+        if (options.trailingBlankLine || !isLastInStub || idx + 1 < enums.size())
+        {
+            out.push_back('\n');
+        }
     }
 }
 
 inline void EmitClasses(std::string& out,
                         std::string_view indent,
                         std::string_view innerIndent,
-                        const std::vector<ClassDef>& classes)
+                        const std::vector<ClassDef>& classes,
+                        const DumpOptions& options,
+                        bool isLastInStub = false)
 {
-    for (const ClassDef& cls : classes)
+    for (std::size_t idx = 0; idx < classes.size(); ++idx)
     {
+        const ClassDef& cls = classes[idx];
         out.append(indent);
         out.append(cls.header);
-        out.push_back('\n');
-        out.append(indent);
-        out.append("{\n");
+        AppendOpenBrace(out, indent, options);
         for (const std::string& prop : cls.properties)
         {
             out.append(innerIndent);
@@ -571,52 +908,109 @@ inline void EmitClasses(std::string& out,
             out.push_back('\n');
         }
         out.append(indent);
-        out.append("}\n\n");
+        out.append("}\n");
+        if (options.trailingBlankLine || !isLastInStub || idx + 1 < classes.size())
+        {
+            out.push_back('\n');
+        }
     }
 }
 
-inline void EmitNamespaceContent(std::string& out, const std::string& ns, const NamespaceContent& content)
+inline bool IsNamespaceEmpty(const NamespaceContent& content) noexcept
 {
-    const bool isEmpty = content.enums.empty() && content.typedefs.empty() && content.funcdefs.empty() &&
-                         content.classes.empty() && content.properties.empty() && content.functions.empty();
-    if (isEmpty)
+    return content.enums.empty() && content.typedefs.empty() && content.funcdefs.empty() &&
+           content.classes.empty() && content.properties.empty() && content.functions.empty();
+}
+
+inline void EmitNamespaceContent(std::string& out,
+                                 const std::string& ns,
+                                 const NamespaceContent& content,
+                                 const DumpOptions& options,
+                                 bool isLastNamespace = true)
+{
+    if (IsNamespaceEmpty(content))
     {
         return;
     }
 
     const bool isGlobal = ns.empty();
-    const std::string_view indent = isGlobal ? "" : "    ";
-    const std::string_view innerIndent = isGlobal ? "    " : "        ";
+    const std::string unit = MakeIndentUnit(options);
+    const std::string indent = isGlobal ? std::string() : unit;
+    const std::string innerIndent = isGlobal ? unit : unit + unit;
 
     if (!isGlobal)
     {
         out.append("namespace ");
         out.append(ns);
-        out.append("\n{\n");
+        AppendOpenBrace(out, "", options);
     }
 
-    EmitEnums(out, indent, innerIndent, content.enums);
-    AppendIndentedLines(out, indent, content.typedefs);
-    AppendIndentedLines(out, indent, content.funcdefs);
-    EmitClasses(out, indent, innerIndent, content.classes);
-    AppendIndentedLines(out, indent, content.properties);
-    AppendIndentedLines(out, indent, content.functions);
+    enum class Section
+    {
+        Enums,
+        Typedefs,
+        Funcdefs,
+        Classes,
+        Properties,
+        Functions
+    };
+
+    Section lastSection = Section::Enums;
+    if (!content.functions.empty())
+    {
+        lastSection = Section::Functions;
+    }
+    else if (!content.properties.empty())
+    {
+        lastSection = Section::Properties;
+    }
+    else if (!content.classes.empty())
+    {
+        lastSection = Section::Classes;
+    }
+    else if (!content.funcdefs.empty())
+    {
+        lastSection = Section::Funcdefs;
+    }
+    else if (!content.typedefs.empty())
+    {
+        lastSection = Section::Typedefs;
+    }
+
+    const bool trimGlobalTail = isGlobal && isLastNamespace;
+    EmitEnums(out, indent, innerIndent, content.enums, options, trimGlobalTail && lastSection == Section::Enums);
+    AppendIndentedLines(out, indent, content.typedefs, options, trimGlobalTail && lastSection == Section::Typedefs);
+    AppendIndentedLines(out, indent, content.funcdefs, options, trimGlobalTail && lastSection == Section::Funcdefs);
+    EmitClasses(out, indent, innerIndent, content.classes, options, trimGlobalTail && lastSection == Section::Classes);
+    AppendIndentedLines(
+        out, indent, content.properties, options, trimGlobalTail && lastSection == Section::Properties);
+    AppendIndentedLines(
+        out, indent, content.functions, options, trimGlobalTail && lastSection == Section::Functions);
 
     if (!isGlobal)
     {
-        out.append("}\n\n");
+        out.append(options.trailingBlankLine || !isLastNamespace ? "}\n\n" : "}\n");
     }
 }
 
-inline std::string BuildStub(asIScriptEngine* engine, const Baseline& baseline)
+inline std::string BuildStub(asIScriptEngine* engine, const Baseline& baseline, const DumpOptions& options)
 {
     NamespaceMap namespaces;
     CollectEnums(engine, baseline.enums, namespaces);
-    CollectTypedefs(engine, baseline.typedefs, namespaces);
-    CollectFuncdefs(engine, baseline.funcdefs, namespaces);
-    CollectObjectTypes(engine, baseline.objectTypes, namespaces);
-    CollectGlobalProperties(engine, baseline.globalProperties, namespaces);
-    CollectGlobalFunctions(engine, baseline.globalFunctions, namespaces);
+    CollectTypedefs(engine, baseline.typedefs, namespaces, options);
+    CollectFuncdefs(engine, baseline.funcdefs, namespaces, options);
+    CollectObjectTypes(engine, baseline.objectTypes, namespaces, options);
+    CollectGlobalProperties(engine, baseline.globalProperties, namespaces, options);
+    CollectGlobalFunctions(engine, baseline.globalFunctions, namespaces, options);
+
+    const std::string* lastNonEmptyNs = nullptr;
+    for (const auto& [ns, content] : namespaces)
+    {
+        if (!IsNamespaceEmpty(content))
+        {
+            lastNonEmptyNs = &ns;
+        }
+    }
 
     std::string out =
         "// This file was generated by angelscript --dump-predefined.\n"
@@ -625,11 +1019,13 @@ inline std::string BuildStub(asIScriptEngine* engine, const Baseline& baseline)
         "// runtime, rather than an approximate or hand-written description of it. It reflects every\n"
         "// type, property, method, and function that the engine has actually registered.\n"
         "// Editing it by hand defeats the point: any manual changes will diverge from what the engine\n"
-        "// really accepts, and will be overwritten whenever the registry is regenerated.\n\n";
+        "// really accepts, and will be overwritten whenever the registry is regenerated.\n";
+    out.append((lastNonEmptyNs != nullptr || options.trailingBlankLine) ? "\n" : "");
 
     for (const auto& [ns, content] : namespaces)
     {
-        EmitNamespaceContent(out, ns, content);
+        const bool isLastNamespace = (lastNonEmptyNs != nullptr && &ns == lastNonEmptyNs);
+        EmitNamespaceContent(out, ns, content, options, isLastNamespace);
     }
 
     return out;
@@ -642,8 +1038,12 @@ inline std::string BuildStub(asIScriptEngine* engine, const Baseline& baseline)
  * @param[in] engine Initialized AngelScript engine to inspect. Does nothing when nullptr.
  * @param[in,out] out Open C FILE stream receiving the generated stub. Does nothing when nullptr.
  * @param[in] baseline Entry counts to skip for each kind so only later registrations are emitted.
+ * @param[in] options Layout options controlling indentation, braces, trailing blank line, and `&`/`@` alignment.
  */
-inline void Dump(asIScriptEngine* engine, std::FILE* out, const Baseline& baseline = {}) noexcept
+inline void Dump(asIScriptEngine* engine,
+                 std::FILE* out,
+                 const Baseline& baseline,
+                 const DumpOptions& options) noexcept
 {
     if (engine == nullptr || out == nullptr)
     {
@@ -651,10 +1051,51 @@ inline void Dump(asIScriptEngine* engine, std::FILE* out, const Baseline& baseli
     }
     try
     {
-        const std::string stub = detail::BuildStub(engine, baseline);
+        const std::string stub = detail::BuildStub(engine, baseline, options);
         if (!stub.empty())
         {
             std::fwrite(stub.data(), 1, stub.size(), out);
+        }
+    }
+    catch (...)
+    {
+        return;
+    }
+}
+
+/**
+ * @brief Walks everything registered in an AngelScript engine and writes a `.as.predefined` stub to a FILE stream.
+ * @param[in] engine Initialized AngelScript engine to inspect. Does nothing when nullptr.
+ * @param[in,out] out Open C FILE stream receiving the generated stub. Does nothing when nullptr.
+ * @param[in] baseline Entry counts to skip for each kind so only later registrations are emitted.
+ */
+inline void Dump(asIScriptEngine* engine, std::FILE* out, const Baseline& baseline = {}) noexcept
+{
+    Dump(engine, out, baseline, DumpOptions{});
+}
+
+/**
+ * @brief Walks everything registered in an AngelScript engine and writes a `.as.predefined` stub to an ostream.
+ * @param[in] engine Initialized AngelScript engine to inspect. Does nothing when nullptr.
+ * @param[in,out] out Output stream receiving the generated stub. Does nothing when the stream is in an error state.
+ * @param[in] baseline Entry counts to skip for each kind so only later registrations are emitted.
+ * @param[in] options Layout options controlling indentation, braces, trailing blank line, and `&`/`@` alignment.
+ */
+inline void Dump(asIScriptEngine* engine,
+                 std::ostream& out,
+                 const Baseline& baseline,
+                 const DumpOptions& options) noexcept
+{
+    if (engine == nullptr || !out)
+    {
+        return;
+    }
+    try
+    {
+        const std::string stub = detail::BuildStub(engine, baseline, options);
+        if (!stub.empty())
+        {
+            out.write(stub.data(), static_cast<std::streamsize>(stub.size()));
         }
     }
     catch (...)
@@ -671,22 +1112,7 @@ inline void Dump(asIScriptEngine* engine, std::FILE* out, const Baseline& baseli
  */
 inline void Dump(asIScriptEngine* engine, std::ostream& out, const Baseline& baseline = {}) noexcept
 {
-    if (engine == nullptr || !out)
-    {
-        return;
-    }
-    try
-    {
-        const std::string stub = detail::BuildStub(engine, baseline);
-        if (!stub.empty())
-        {
-            out.write(stub.data(), static_cast<std::streamsize>(stub.size()));
-        }
-    }
-    catch (...)
-    {
-        return;
-    }
+    Dump(engine, out, baseline, DumpOptions{});
 }
 
 } // namespace as_api_dumper

@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-28
+
+### Added
+
+- `as_api_dumper::Alignment`, `as_api_dumper::DumpOptions`, and four-argument `Dump` overloads for `std::FILE*` and `std::ostream&` to control indentation, brace placement, trailing blank line, and `&`/`@` alignment while keeping default output byte-identical.
+- Layout and alignment unit tests in `tests/host.cpp`, `--layout` support in `--dump`, and layout goldens `tests/golden/host.left.as.predefined` and `tests/golden/host.attach.as.predefined`.
+- `--format-golden` mode in `tests/lsp-check/check.mjs` and CI steps in `.github/workflows/ci.yml` to compare layout goldens against `angel_lsp` `textDocument/formatting`.
+
+**Full Changelog**: https://github.com/angelscript-tools/angelscript-api-dumper/compare/v0.1.0...v0.2.0
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

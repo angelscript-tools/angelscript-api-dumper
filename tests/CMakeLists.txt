@@ -67,6 +67,8 @@ set_target_properties(angelscript_api_dumper_tests PROPERTIES
 )
 target_compile_definitions(angelscript_api_dumper_tests PRIVATE
     ANGELSCRIPT_API_DUMPER_GOLDEN_FILE="${CMAKE_CURRENT_SOURCE_DIR}/golden/host.as.predefined"
+    ANGELSCRIPT_API_DUMPER_GOLDEN_LEFT_FILE="${CMAKE_CURRENT_SOURCE_DIR}/golden/host.left.as.predefined"
+    ANGELSCRIPT_API_DUMPER_GOLDEN_ATTACH_FILE="${CMAKE_CURRENT_SOURCE_DIR}/golden/host.attach.as.predefined"
 )
 if(MSVC)
     target_compile_definitions(angelscript_api_dumper_tests PRIVATE _CRT_SECURE_NO_WARNINGS)

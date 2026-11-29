@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(angelscript-api-dumper VERSION 0.1.0 LANGUAGES CXX)
+project(angelscript-api-dumper VERSION 0.2.0 LANGUAGES CXX)
 
 option(ANGELSCRIPT_API_DUMPER_BUILD_TESTS "Build and register the angelscript-api-dumper tests" ${PROJECT_IS_TOP_LEVEL})
 

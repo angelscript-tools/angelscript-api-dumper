@@ -48,9 +48,13 @@ Todos los símbolos viven en `namespace as_api_dumper` dentro de [`include/angel
 | Símbolo | Propósito |
 | --- | --- |
 | `struct Baseline` | Guarda conteos de `enum`, `typedef`, `funcdef`, tipos de objeto, propiedades globales y funciones globales a omitir. |
+| `enum class Alignment` | Selecciona el espaciado alrededor de `&` y `@`: `AsRegistered`, `Left`, `Right` o `Middle`. |
+| `struct DumpOptions` | Configura sangría, llaves, línea en blanco final y alineación de referencias y manejadores. |
 | `Baseline Capture(asIScriptEngine* engine)` | Registra los conteos actuales para que un `Dump` posterior emita solo registros posteriores (por ejemplo, omitiendo los add-ons estándar). |
-| `void Dump(asIScriptEngine* engine, std::FILE* out, const Baseline& baseline = {})` | Emite el stub `.as.predefined` en un flujo `std::FILE*`. |
-| `void Dump(asIScriptEngine* engine, std::ostream& out, const Baseline& baseline = {})` | Emite el stub `.as.predefined` en un `std::ostream`. |
+| `void Dump(asIScriptEngine* engine, std::FILE* out, const Baseline& baseline = {})` | Emite el stub `.as.predefined` en un flujo `std::FILE*` con opciones por defecto. |
+| `void Dump(asIScriptEngine* engine, std::FILE* out, const Baseline& baseline, const DumpOptions& options)` | Emite el stub `.as.predefined` en un flujo `std::FILE*` usando `DumpOptions`. |
+| `void Dump(asIScriptEngine* engine, std::ostream& out, const Baseline& baseline = {})` | Emite el stub `.as.predefined` en un `std::ostream` con opciones por defecto. |
+| `void Dump(asIScriptEngine* engine, std::ostream& out, const Baseline& baseline, const DumpOptions& options)` | Emite el stub `.as.predefined` en un `std::ostream` usando `DumpOptions`. |
 
 ```cpp
 RegisterStdString(engine);
@@ -64,9 +68,34 @@ std::ofstream out("game.as.predefined", std::ios::binary);
 as_api_dumper::Dump(engine, out, baseline);
 ```
 
+### Opciones de formato
+
+Pasa un `DumpOptions` a la sobrecarga de cuatro argumentos de `Dump` para coincidir con el `.clang-format` de un proyecto sin posprocesar la salida. Las opciones por defecto mantienen la salida original idéntica byte a byte.
+
+| Campo de `DumpOptions` | Por defecto | Clave `.clang-format` | Notas |
+| --- | --- | --- | --- |
+| `useTab` | `false` | `UseTab` | Sangría con `\t` por nivel en lugar de espacios. |
+| `indentWidth` | `4` | `IndentWidth` / `TabWidth` | Espacios por nivel cuando `useTab` es `false` (`0` equivale a `4`). |
+| `braceOnNewLine` | `true` | `BreakBeforeBraces` | `Allman` (`true`, `{` en línea propia) frente a `Attach` (`false`, `namespace x {`, `class X {`, `enum E {`). |
+| `trailingBlankLine` | `true` | `MaxEmptyLinesToKeep` | `true` mantiene la línea en blanco final; `false` termina con un único `\n`. AngelLSP elimina los saltos finales con su propia opción `trimFinalNewlines` (por defecto `true`), así que reproducir `true` allí exige también `trimFinalNewlines: false`. |
+| `referenceAlignment` | `Alignment::AsRegistered` | `ReferenceAlignment` | Reescribe el espaciado de `&` (`AsRegistered`, `Left`, `Right`, `Middle`). |
+| `pointerAlignment` | `Alignment::AsRegistered` | `PointerAlignment` | Reescribe el espaciado de `@` (`AsRegistered`, `Left`, `Right`, `Middle`); `@+` no se modifica. |
+
+```cpp
+as_api_dumper::DumpOptions options;
+options.indentWidth = 2;
+options.braceOnNewLine = false;
+options.trailingBlankLine = false;
+options.referenceAlignment = as_api_dumper::Alignment::Left;
+options.pointerAlignment = as_api_dumper::Alignment::Left;
+
+std::ofstream out("game.as.predefined", std::ios::binary);
+as_api_dumper::Dump(engine, out, baseline, options);
+```
+
 ## Compatibilidad
 
-Según la lectura de `angelscript.h` y `changes2.html` en el SDK `2.39.0` de AngelScript junto con [`angelscript-engine/docs/ENGINE_VERSIONS.md`](https://github.com/angelscript-tools/angelscript-engine/blob/main/docs/ENGINE_VERSIONS.md): `asITypeInfo` se introdujo en `2.31.0` y `asITypeInfo::GetUnderlyingTypeId()` se añadió en `2.39.0` (dejando obsoleto `GetTypedefTypeId()`). Las versiones anteriores a `2.39.0` usan `#if ANGELSCRIPT_VERSION >= 23900` para recurrir a `GetTypedefTypeId()`. Los encabezados preparados de `2.31.0` a `2.38.0` aún no se han inspeccionado ni compilado en local, por lo que esas filas figuran como **unverified** hasta que CI las mida.
+Según la lectura de `angelscript.h` y `changes2.html` en el SDK `2.39.0` de AngelScript junto con [`angelscript-engine/docs/ENGINE_VERSIONS.md`](https://github.com/angelscript-tools/angelscript-engine/blob/main/docs/ENGINE_VERSIONS.md): `asITypeInfo` se introdujo en `2.31.0` y `asITypeInfo::GetUnderlyingTypeId()` se añadió en `2.39.0` (dejando obsoleto `GetTypedefTypeId()`). Las versiones anteriores a `2.39.0` usan `#if ANGELSCRIPT_VERSION >= 23900` para recurrir a `GetTypedefTypeId()`. Las versiones marcadas `yes` abajo se compilaron y probaron; el resto figura como **unverified** hasta que CI las mida.
 
 | AngelScript | Compatible | Nota |
 | --- | --- | --- |
@@ -79,7 +108,7 @@ Los tipos de referencia registrados con una fábrica (`asBEHAVE_FACTORY`) aparec
 
 ## Contribuir
 
-Lee [CONTRIBUTING.md](../CONTRIBUTING.md) antes de abrir un pull request. [`tests/golden/host.as.predefined`](../tests/golden/host.as.predefined) es generado por la herramienta (`angelscript_api_dumper_tests --dump tests/golden/host.as.predefined`); regenéralo y compáralo en lugar de editarlo a mano.
+Lee [CONTRIBUTING.md](../CONTRIBUTING.md) antes de abrir un pull request. [`tests/golden/host.as.predefined`](../tests/golden/host.as.predefined), [`tests/golden/host.left.as.predefined`](../tests/golden/host.left.as.predefined) y [`tests/golden/host.attach.as.predefined`](../tests/golden/host.attach.as.predefined) son generados por la herramienta (`angelscript_api_dumper_tests --dump <ruta> [--layout left|attach]`); regenéralos y compáralos en lugar de editarlos a mano.
 
 ## Relacionados
 

@@ -51,6 +51,7 @@ struct EngineGuard
 };
 
 int g_maxEntities = 100;
+void* g_activeEntity = nullptr;
 
 bool RegisterCustomHostApi(asIScriptEngine* engine)
 {
@@ -167,6 +168,46 @@ constexpr const char* kHostOnlyExpected =
     "    void log(const string&in message);\n\n"
     "}\n\n";
 
+std::string DumpToString(asIScriptEngine* engine,
+                         const as_api_dumper::Baseline& baseline,
+                         const as_api_dumper::DumpOptions& options)
+{
+    std::ostringstream oss;
+    as_api_dumper::Dump(engine, oss, baseline, options);
+    return oss.str();
+}
+
+bool RegisterAlignmentTestApi(asIScriptEngine* engine)
+{
+    if (engine == nullptr)
+    {
+        return false;
+    }
+
+    if (engine->RegisterObjectType("Entity", 0, asOBJ_REF | asOBJ_NOCOUNT) < 0 ||
+        engine->RegisterObjectMethod(
+            "Entity", "Entity@ clone() const", asFUNCTION(DummyGeneric), asCALL_GENERIC) < 0 ||
+        engine->RegisterObjectMethod("Entity", "Entity& self()", asFUNCTION(DummyGeneric), asCALL_GENERIC) < 0 ||
+        engine->RegisterFuncdef("Entity@ EntityFactory(const Entity&in)") < 0 ||
+        engine->RegisterGlobalProperty("Entity@ g_activeEntity", &g_activeEntity) < 0 ||
+        engine->RegisterGlobalFunction(
+            "void update(const Entity&in target, Entity&out prev, Entity&inout cur)",
+            asFUNCTION(DummyGeneric),
+            asCALL_GENERIC) < 0 ||
+        engine->RegisterGlobalFunction(
+            "void setList(array<Entity@>@ items, Entity@ item)", asFUNCTION(DummyGeneric), asCALL_GENERIC) < 0 ||
+        engine->RegisterGlobalFunction("void anon(const Entity&in)", asFUNCTION(DummyGeneric), asCALL_GENERIC) < 0 ||
+        engine->RegisterGlobalFunction(
+            "void handleRef(Entity@&in)", asFUNCTION(DummyGeneric), asCALL_GENERIC) < 0 ||
+        engine->RegisterGlobalFunction(
+            "void convDefault(uint count = uint(-1))", asFUNCTION(DummyGeneric), asCALL_GENERIC) < 0)
+    {
+        return false;
+    }
+
+    return true;
+}
+
 } // namespace
 
 TEST_CASE("Dump matches golden stub and FILE* output")
@@ -240,6 +281,209 @@ TEST_CASE("Null arguments are safely ignored")
     EngineGuard guard;
     REQUIRE(guard.engine != nullptr);
     as_api_dumper::Dump(guard.engine, static_cast<std::FILE*>(nullptr));
+    as_api_dumper::Dump(nullptr, oss, as_api_dumper::Baseline{}, as_api_dumper::DumpOptions{});
+    as_api_dumper::Dump(
+        guard.engine, static_cast<std::FILE*>(nullptr), as_api_dumper::Baseline{}, as_api_dumper::DumpOptions{});
+}
+
+TEST_CASE("DumpOptions default equals golden and layout variants match goldens")
+{
+    EngineGuard guard;
+    REQUIRE(guard.engine != nullptr);
+    REQUIRE(RegisterFullHost(guard.engine));
+
+    const std::string defaultText = DumpToString(guard.engine, {}, as_api_dumper::DumpOptions{});
+
+    const std::filesystem::path tempPath =
+        std::filesystem::temp_directory_path() / "angelscript_api_dumper_options_file_test.as.predefined";
+    std::FILE* fp = std::fopen(tempPath.string().c_str(), "wb");
+    REQUIRE(fp != nullptr);
+    as_api_dumper::Dump(guard.engine, fp, as_api_dumper::Baseline{}, as_api_dumper::DumpOptions{});
+    std::fclose(fp);
+    const std::string fileText = ReadBinaryFile(tempPath);
+    std::error_code ec;
+    std::filesystem::remove(tempPath, ec);
+    CHECK(defaultText == fileText);
+
+    as_api_dumper::DumpOptions leftOpts;
+    leftOpts.referenceAlignment = as_api_dumper::Alignment::Left;
+    leftOpts.pointerAlignment = as_api_dumper::Alignment::Left;
+    leftOpts.trailingBlankLine = false;
+    const std::string leftText = DumpToString(guard.engine, {}, leftOpts);
+
+    as_api_dumper::DumpOptions attachOpts;
+    attachOpts.indentWidth = 2;
+    attachOpts.braceOnNewLine = false;
+    attachOpts.trailingBlankLine = false;
+    attachOpts.referenceAlignment = as_api_dumper::Alignment::Right;
+    attachOpts.pointerAlignment = as_api_dumper::Alignment::Right;
+    const std::string attachText = DumpToString(guard.engine, {}, attachOpts);
+
+#if ANGELSCRIPT_VERSION >= 23900
+    const std::string golden = ReadBinaryFile(ANGELSCRIPT_API_DUMPER_GOLDEN_FILE);
+    REQUIRE(!golden.empty());
+    CHECK(defaultText == golden);
+
+    const std::string goldenLeft = ReadBinaryFile(ANGELSCRIPT_API_DUMPER_GOLDEN_LEFT_FILE);
+    REQUIRE(!goldenLeft.empty());
+    CHECK(leftText == goldenLeft);
+
+    const std::string goldenAttach = ReadBinaryFile(ANGELSCRIPT_API_DUMPER_GOLDEN_ATTACH_FILE);
+    REQUIRE(!goldenAttach.empty());
+    CHECK(attachText == goldenAttach);
+#else
+    CHECK(leftText.find("const string& in") != std::string::npos);
+    CHECK(attachText.find("class string {") != std::string::npos);
+#endif
+}
+
+TEST_CASE("DumpOptions indentation, braces, and trailing blank line")
+{
+    EngineGuard guard;
+    REQUIRE(guard.engine != nullptr);
+
+    as_api_dumper::Baseline baseline;
+    REQUIRE(RegisterFullHost(guard.engine, &baseline));
+
+    as_api_dumper::DumpOptions tabOpts;
+    tabOpts.useTab = true;
+    const std::string tabText = DumpToString(guard.engine, baseline, tabOpts);
+    CHECK(tabText.find("enum Color\n{\n\tRed = 0,\n") != std::string::npos);
+    CHECK(tabText.find("namespace Host\n{\n\tvoid log(const string&in message);\n\n}\n\n") != std::string::npos);
+
+    as_api_dumper::DumpOptions twoSpaceOpts;
+    twoSpaceOpts.indentWidth = 2;
+    const std::string twoSpaceText = DumpToString(guard.engine, baseline, twoSpaceOpts);
+    CHECK(twoSpaceText.find("enum Color\n{\n  Red = 0,\n") != std::string::npos);
+    CHECK(twoSpaceText.find("namespace Host\n{\n  void log(const string&in message);\n\n}\n\n") != std::string::npos);
+
+    as_api_dumper::DumpOptions zeroIndentOpts;
+    zeroIndentOpts.indentWidth = 0;
+    CHECK(DumpToString(guard.engine, baseline, zeroIndentOpts) == kHostOnlyExpected);
+
+    as_api_dumper::DumpOptions attachOpts;
+    attachOpts.braceOnNewLine = false;
+    const std::string attachText = DumpToString(guard.engine, baseline, attachOpts);
+    CHECK(attachText.find("enum Color {\n    Red = 0,\n") != std::string::npos);
+    CHECK(attachText.find("class Vec2 {\n    float x;\n") != std::string::npos);
+    CHECK(attachText.find("namespace Host {\n    void log(const string&in message);\n\n}\n\n") != std::string::npos);
+
+    as_api_dumper::DumpOptions noTrailingOpts;
+    noTrailingOpts.trailingBlankLine = false;
+    const std::string noTrailingText = DumpToString(guard.engine, baseline, noTrailingOpts);
+    REQUIRE(noTrailingText.size() >= 3);
+    CHECK(noTrailingText.substr(noTrailingText.size() - 3) == "\n}\n");
+
+    EngineGuard globalOnlyGuard;
+    REQUIRE(globalOnlyGuard.engine != nullptr);
+    REQUIRE(globalOnlyGuard.engine->RegisterGlobalFunction(
+                "void ping()", asFUNCTION(DummyGeneric), asCALL_GENERIC) >= 0);
+    const std::string globalOnlyText = DumpToString(globalOnlyGuard.engine, {}, noTrailingOpts);
+    REQUIRE(globalOnlyText.size() >= 13);
+    CHECK(globalOnlyText.substr(globalOnlyText.size() - 13) == "void ping();\n");
+}
+
+TEST_CASE("DumpOptions Alignment for references and handles")
+{
+    EngineGuard guard;
+    REQUIRE(guard.engine != nullptr);
+    RegisterScriptArray(guard.engine, false);
+    const as_api_dumper::Baseline baseline = as_api_dumper::Capture(guard.engine);
+    REQUIRE(RegisterAlignmentTestApi(guard.engine));
+
+    const std::string asRegisteredText = DumpToString(guard.engine, baseline, as_api_dumper::DumpOptions{});
+    CHECK(asRegisteredText.find("Entity@ clone() const;") != std::string::npos);
+    CHECK(asRegisteredText.find("Entity& self();") != std::string::npos);
+    CHECK(asRegisteredText.find("Entity@ g_activeEntity;") != std::string::npos);
+    CHECK(asRegisteredText.find("void update(const Entity&in target, Entity&out prev, Entity&inout cur);") !=
+          std::string::npos);
+    CHECK(asRegisteredText.find("void setList(array<Entity@>@ items, Entity@ item);") != std::string::npos);
+    CHECK(asRegisteredText.find("void anon(const Entity&in);") != std::string::npos);
+    CHECK(asRegisteredText.find("void handleRef(Entity@&in);") != std::string::npos);
+    // The SDK spells a default expression differently across releases, so every alignment is compared with it.
+    const std::size_t convPos = asRegisteredText.find("void convDefault(");
+    REQUIRE(convPos != std::string::npos);
+    const std::string convLine = asRegisteredText.substr(convPos, asRegisteredText.find('\n', convPos) - convPos);
+    CHECK(convLine.find("uint count = ") != std::string::npos);
+
+    as_api_dumper::DumpOptions leftOpts;
+    leftOpts.referenceAlignment = as_api_dumper::Alignment::Left;
+    leftOpts.pointerAlignment = as_api_dumper::Alignment::Left;
+    const std::string leftText = DumpToString(guard.engine, baseline, leftOpts);
+    CHECK(leftText.find("Entity@ clone() const;") != std::string::npos);
+    CHECK(leftText.find("Entity& self();") != std::string::npos);
+    CHECK(leftText.find("funcdef Entity@ EntityFactory(const Entity& in);") != std::string::npos);
+    CHECK(leftText.find("Entity@ g_activeEntity;") != std::string::npos);
+    CHECK(leftText.find("void update(const Entity& in target, Entity& out prev, Entity& inout cur);") !=
+          std::string::npos);
+    CHECK(leftText.find("void setList(array<Entity@>@ items, Entity@ item);") != std::string::npos);
+    CHECK(leftText.find("void anon(const Entity& in);") != std::string::npos);
+    CHECK(leftText.find("void handleRef(Entity@& in);") != std::string::npos);
+    CHECK(leftText.find(convLine) != std::string::npos);
+
+    as_api_dumper::DumpOptions rightOpts;
+    rightOpts.referenceAlignment = as_api_dumper::Alignment::Right;
+    rightOpts.pointerAlignment = as_api_dumper::Alignment::Right;
+    const std::string rightText = DumpToString(guard.engine, baseline, rightOpts);
+    CHECK(rightText.find("Entity @clone() const;") != std::string::npos);
+    CHECK(rightText.find("Entity &self();") != std::string::npos);
+    CHECK(rightText.find("funcdef Entity @EntityFactory(const Entity &in);") != std::string::npos);
+    CHECK(rightText.find("Entity @g_activeEntity;") != std::string::npos);
+    CHECK(rightText.find("void update(const Entity &in target, Entity &out prev, Entity &inout cur);") !=
+          std::string::npos);
+    CHECK(rightText.find("void setList(array<Entity @> @items, Entity @item);") != std::string::npos);
+    CHECK(rightText.find("void anon(const Entity &in);") != std::string::npos);
+    CHECK(rightText.find("void handleRef(Entity @ &in);") != std::string::npos);
+    CHECK(rightText.find(convLine) != std::string::npos);
+
+    as_api_dumper::DumpOptions middleOpts;
+    middleOpts.referenceAlignment = as_api_dumper::Alignment::Middle;
+    middleOpts.pointerAlignment = as_api_dumper::Alignment::Middle;
+    const std::string middleText = DumpToString(guard.engine, baseline, middleOpts);
+    CHECK(middleText.find("Entity @ clone() const;") != std::string::npos);
+    CHECK(middleText.find("Entity & self();") != std::string::npos);
+    CHECK(middleText.find("funcdef Entity @ EntityFactory(const Entity & in);") != std::string::npos);
+    CHECK(middleText.find("Entity @ g_activeEntity;") != std::string::npos);
+    CHECK(middleText.find("void update(const Entity & in target, Entity & out prev, Entity & inout cur);") !=
+          std::string::npos);
+    CHECK(middleText.find("void setList(array<Entity @> @ items, Entity @ item);") != std::string::npos);
+    CHECK(middleText.find("void anon(const Entity & in);") != std::string::npos);
+    CHECK(middleText.find("void handleRef(Entity @ & in);") != std::string::npos);
+    CHECK(middleText.find(convLine) != std::string::npos);
+
+    // A default expression keeps its spelling: a bitwise `&` and the text of a string literal are not declarators.
+    as_api_dumper::DumpOptions literalOpts;
+    literalOpts.referenceAlignment = as_api_dumper::Alignment::Left;
+    literalOpts.pointerAlignment = as_api_dumper::Alignment::Left;
+    CHECK(as_api_dumper::detail::ApplyAlignment(
+              "void f(uint mask = 7 & 3, const string&in s = \"\"\"a \"b&c\" @d\"\"\", Foo@&in h)", literalOpts) ==
+          "void f(uint mask = 7 & 3, const string& in s = \"\"\"a \"b&c\" @d\"\"\", Foo@& in h)");
+}
+
+TEST_CASE("ApplyAlignment handles edge cases and independent reference/pointer settings")
+{
+    const as_api_dumper::DumpOptions asReg;
+    CHECK(as_api_dumper::detail::ApplyAlignment("void f(Foo@&in, Entity@+ a, uint c = uint(-1))", asReg) ==
+          "void f(Foo@&in, Entity@+ a, uint c = uint(-1))");
+
+    as_api_dumper::DumpOptions leftOpts;
+    leftOpts.referenceAlignment = as_api_dumper::Alignment::Left;
+    leftOpts.pointerAlignment = as_api_dumper::Alignment::Left;
+    CHECK(as_api_dumper::detail::ApplyAlignment("void f(Foo@&in)", leftOpts) == "void f(Foo@& in)");
+    CHECK(as_api_dumper::detail::ApplyAlignment("Entity@+ get(Entity@+ a)", leftOpts) == "Entity@+ get(Entity@+ a)");
+    CHECK(as_api_dumper::detail::ApplyAlignment("void f(const string&in s = \"a&b @c\")", leftOpts) ==
+          "void f(const string& in s = \"a&b @c\")");
+
+    as_api_dumper::DumpOptions rightOpts;
+    rightOpts.referenceAlignment = as_api_dumper::Alignment::Right;
+    rightOpts.pointerAlignment = as_api_dumper::Alignment::Right;
+    CHECK(as_api_dumper::detail::ApplyAlignment("Entity@+ get(Entity@+ a)", rightOpts) == "Entity@+ get(Entity@+ a)");
+    CHECK(as_api_dumper::detail::ApplyAlignment("void f(array<T@>@ name)", rightOpts) == "void f(array<T @> @name)");
+
+    as_api_dumper::DumpOptions refOnlyLeft;
+    refOnlyLeft.referenceAlignment = as_api_dumper::Alignment::Left;
+    CHECK(as_api_dumper::detail::ApplyAlignment("Entity@ get(const Entity&in x)", refOnlyLeft) ==
+          "Entity@ get(const Entity& in x)");
 }
 
 int main(int argc, char** argv)
@@ -251,17 +495,45 @@ int main(int argc, char** argv)
         {
             return 1;
         }
-        if (argc >= 3)
+        as_api_dumper::DumpOptions options;
+        const char* outPath = nullptr;
+        for (int i = 2; i < argc; ++i)
         {
-            std::ofstream out(argv[2], std::ios::binary);
+            const std::string_view arg(argv[i]);
+            if (arg == "--layout" && i + 1 < argc)
+            {
+                const std::string_view layout(argv[++i]);
+                if (layout == "left")
+                {
+                    options.referenceAlignment = as_api_dumper::Alignment::Left;
+                    options.pointerAlignment = as_api_dumper::Alignment::Left;
+                    options.trailingBlankLine = false;
+                }
+                else if (layout == "attach")
+                {
+                    options.indentWidth = 2;
+                    options.braceOnNewLine = false;
+                    options.trailingBlankLine = false;
+                    options.referenceAlignment = as_api_dumper::Alignment::Right;
+                    options.pointerAlignment = as_api_dumper::Alignment::Right;
+                }
+            }
+            else if (outPath == nullptr)
+            {
+                outPath = argv[i];
+            }
+        }
+        if (outPath != nullptr)
+        {
+            std::ofstream out(outPath, std::ios::binary);
             if (!out.is_open())
             {
                 return 1;
             }
-            as_api_dumper::Dump(guard.engine, out);
+            as_api_dumper::Dump(guard.engine, out, as_api_dumper::Baseline{}, options);
             return 0;
         }
-        as_api_dumper::Dump(guard.engine, std::cout);
+        as_api_dumper::Dump(guard.engine, std::cout, as_api_dumper::Baseline{}, options);
         return 0;
     }
 

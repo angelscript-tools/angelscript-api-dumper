@@ -143,3 +143,11 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           node check.mjs "$GITHUB_WORKSPACE/lsp-bin/angel_lsp" "$GITHUB_WORKSPACE/dump/host.as.predefined"
+      - name: Check host.left golden formatting against AngelLSP
+        working-directory: tests/lsp-check
+        run: |
+          node check.mjs "$GITHUB_WORKSPACE/lsp-bin/angel_lsp" --format-golden "$GITHUB_WORKSPACE/tests/golden/host.left.as.predefined" --indent 4 --alignment Left --brace Allman
+      - name: Check host.attach golden formatting against AngelLSP
+        working-directory: tests/lsp-check
+        run: |
+          node check.mjs "$GITHUB_WORKSPACE/lsp-bin/angel_lsp" --format-golden "$GITHUB_WORKSPACE/tests/golden/host.attach.as.predefined" --indent 2 --alignment Right --brace Attach

@@ -1,2 +1,4 @@
 # The test compares the dump with this file byte for byte.
 tests/golden/*.as.predefined text eol=lf
+tests/golden/host.left.as.predefined text eol=lf
+tests/golden/host.attach.as.predefined text eol=lf

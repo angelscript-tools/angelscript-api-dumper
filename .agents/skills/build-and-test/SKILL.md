@@ -41,15 +41,19 @@ CI dumps the host API with the 2.39.0 test host and loads it into `angel_lsp` th
 ```sh
 cd tests/lsp-check && npm install
 node check.mjs <path to angel_lsp> ../golden/host.as.predefined
+node check.mjs <path to angel_lsp> --format-golden ../golden/host.left.as.predefined --indent 4 --alignment Left --brace Allman
+node check.mjs <path to angel_lsp> --format-golden ../golden/host.attach.as.predefined --indent 2 --alignment Right --brace Attach
 ```
-Expected result: `good.as: No problems found.` and an `E111 Undefined identifier 'missingHostFunction'` error for `bad.as`, then exit code 0.
+Expected result: `good.as: No problems found.` and an `E111 Undefined identifier 'missingHostFunction'` error for `bad.as`, and exit code 0 when formatting matches `angel_lsp`.
 
-## Regenerating the Golden Stub
+## Regenerating the Golden Stubs
 
 ```sh
 ./build/bin/angelscript_api_dumper_tests --dump tests/golden/host.as.predefined
+./build/bin/angelscript_api_dumper_tests --dump tests/golden/host.left.as.predefined --layout left
+./build/bin/angelscript_api_dumper_tests --dump tests/golden/host.attach.as.predefined --layout attach
 ```
-Expected result: `tests/golden/host.as.predefined` updated with LF line endings for `git diff` review.
+Expected result: golden `.as.predefined` files updated with LF line endings for `git diff` review.
 
 ## Rules
 
